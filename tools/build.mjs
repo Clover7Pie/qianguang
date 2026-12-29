@@ -1,0 +1,26 @@
+// node tools/build.mjs [--dev] -> dist/index.html (one self-contained file) and dist/site/ (static hosting)
+import { build } from 'esbuild'; import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, rmSync, cpSync } from 'node:fs'; import { execFileSync } from 'node:child_process'; import { createHash } from 'node:crypto'; import { fileURLToPath } from 'node:url';
+const root = fileURLToPath(new URL('..', import.meta.url)), D = root + 'dist/', S = D + 'site/', dev = process.argv.includes('--dev'), kb = n => (n / 1024).toFixed(0).padStart(7) + ' KB';
+rmSync(D, { recursive: true, force: true }); mkdirSync(S + 'assets/fonts', { recursive: true });
+const walk = d => readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(d + e.name + '/') : [d + e.name]);
+const stub = { name: 'stubs', setup(b) { b.onResolve({ filter: /^\.\/(sim|gfx|audio)\// }, a => { if (!a.importer.endsWith('src/main.js')) return; const p = root + 'src/' + a.path.slice(2); if (existsSync(p)) return; console.log('! missing, using stub:', a.path); return { path: root + 'tools/stubs/' + (a.path.includes('/sim/') ? 'sim.js' : 'gfx.js') }; }); } };
+const r = await build({ entryPoints: [root + 'src/main.js'], bundle: true, format: 'iife', minify: !dev, target: ['es2021', 'safari15', 'chrome94'], write: false, legalComments: 'none', charset: 'utf8', plugins: [stub], define: { 'process.env.NODE_ENV': '"production"' } });
+const js = r.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
+// fonts: every character the game can print, plus common characters for names
+const T = await import(root + 'src/shared/content.js'), src = walk(root + 'src/').filter(f => f.endsWith('.js')).map(f => readFileSync(f, 'utf8')).join('') + readFileSync(root + 'index.html', 'utf8'), ascii = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).join(''), uniq = s => [...new Set(s)].filter(c => c > '\x1f').join('');
+const big5 = execFileSync('python3', ['-c', 'import sys\no=""\nfor h in range(0xa4,0xc7):\n for l in list(range(0x40,0x7f))+list(range(0xa1,0xff)):\n  try:o+=bytes([h,l]).decode("big5")\n  except Exception:pass\nsys.stdout.buffer.write((o+"".join(chr(c) for c in range(0x3041,0x30ff))+"，。、！？：；「」～·・…—").encode())']).toString();
+const used = uniq(src + ascii), sets = { 'LXGWWenKaiTC-Bold': uniq(used + big5), 'LXGWWenKaiTC-Regular': used, NotoSerifTC: uniq(T.TITLE + T.STAGES.map(s => s.name).join('')) }, FF = { 'LXGWWenKaiTC-Bold': ['LXGW WenKai TC', 700], 'LXGWWenKaiTC-Regular': ['LXGW WenKai TC', 400], NotoSerifTC: ['Noto Serif TC', 900] };
+const tmp = '/tmp/qg-fonts/'; mkdirSync(tmp, { recursive: true }); const fonts = {};
+for (const n in sets) {
+  const h = createHash('md5').update(n + sets[n]).digest('hex').slice(0, 10), out = `${tmp}${n}-${h}.woff2`;
+  if (!existsSync(out)) { let from = `${root}assets/fonts/${n}.ttf`; const sub = (i, o, x) => execFileSync('pyftsubset', [i, `--text-file=${tmp}t.txt`, `--output-file=${o}`, '--layout-features=kern,locl,palt', '--no-hinting', ...x]); writeFileSync(tmp + 't.txt', sets[n]); if (n === 'NotoSerifTC') { sub(from, tmp + 'n.ttf', []); execFileSync('fonttools', ['varLib.instancer', tmp + 'n.ttf', 'wght=900', '-o', tmp + 'n9.ttf'], { stdio: 'ignore' }); from = tmp + 'n9.ttf'; } sub(from, out, ['--flavor=woff2']); }
+  fonts[n] = readFileSync(out);
+}
+const css = u => Object.keys(FF).map(n => `@font-face{font-family:'${FF[n][0]}';font-weight:${FF[n][1]};font-display:block;src:url(${u(n)}) format('woff2')}`).join('\n');
+const MIME = { webp: 'image/webp', png: 'image/png', jpg: 'image/jpeg', json: 'application/json', mp3: 'audio/mpeg', ogg: 'audio/ogg', m4a: 'audio/mp4', wav: 'audio/wav', bin: 'application/octet-stream' };
+const code = readFileSync(root + 'src/platform.js', 'utf8').includes('__ASSETS'), assets = walk(root + 'assets/').filter(f => !f.includes('/fonts/')).map(f => [f.slice(root.length + 7), f]), A = {}, size = {}; if (!code) throw Error('platform.js no longer reads __ASSETS');
+for (const [n, f] of assets) { const b = readFileSync(f); A[n] = `data:${MIME[n.split('.').pop()] || MIME.bin};base64,${b.toString('base64')}`; const k = n.split('/')[0]; size[k] = (size[k] || 0) + b.length; mkdirSync(S + 'assets/' + k, { recursive: true }); cpSync(f, S + 'assets/' + n); }
+const html = readFileSync(root + 'index.html', 'utf8'), fill = (f, s) => html.replace('/*FONTS*/', () => f).replace(/<!--SCRIPT-->[^]*<!--\/SCRIPT-->/, () => s), hash = createHash('md5').update(js).digest('hex').slice(0, 8);
+writeFileSync(D + 'index.html', fill(css(n => `data:font/woff2;base64,${fonts[n].toString('base64')}`), `<script>globalThis.__ASSETS=${JSON.stringify(A)}</script>\n<script>${js}</script>`));
+for (const n in fonts) writeFileSync(`${S}assets/fonts/${n}.woff2`, fonts[n]); writeFileSync(`${S}game.${hash}.js`, js); writeFileSync(S + '.nojekyll', ''); writeFileSync(S + 'index.html', fill(css(n => `assets/fonts/${n}.woff2`), `<script src="game.${hash}.js"></script>`));
+console.log(`js     ${kb(js.length)}`); for (const n in fonts) console.log(`${kb(fonts[n].length)}  ${n} (${[...sets[n]].length} chars)`); for (const k in size) console.log(`${kb(size[k])}  ${k}`); console.log(`${kb(statSync(D + 'index.html').size)}  dist/index.html\n${kb(walk(S).reduce((a, f) => a + statSync(f).size, 0))}  dist/site/`);

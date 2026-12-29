@@ -1,0 +1,4 @@
+// loads the real modules, or the stub where a file does not exist yet
+import { existsSync } from 'node:fs'; import { root } from './node-env.mjs'; import { makeMods } from '../src/ui/mods.js';
+export const FILES = { sim: 'sim/index.js', scene: 'gfx/scene.js', fx: 'gfx/fx.js', frame: 'gfx/frame.js', lanterns: 'gfx/lanterns.js', enemies: 'gfx/enemies.js', boss: 'gfx/boss.js', portraits: 'gfx/portraits.js', icons: 'gfx/icons.js', audio: 'audio/audio.js' };
+export async function nodeMods({ stub = [], quiet } = {}) { const M = {}, st = []; for (const k in FILES) { const p = root + 'src/' + FILES[k]; if (existsSync(p) && !stub.includes(k)) try { M[k] = await import(p); continue; } catch (e) { console.log(`! ${k}: ${e.message}`); } st.push(k); M[k] = await import(k === 'sim' ? './stubs/sim.js' : './stubs/gfx.js'); } if (!quiet) console.log('stubs:', st.join(' ') || 'none'); const g = await import('./stubs/gfx.js'); M.audio = g; return makeMods(M); }
